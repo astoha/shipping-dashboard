@@ -880,14 +880,17 @@ function lsRead(){ try { return JSON.parse(localStorage.getItem(LS) || '[]'); } 
 function lsWrite(){ try { localStorage.setItem(LS, JSON.stringify(records)); } catch (e) {} }
 function sortRecs(){ records.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)); }
 function setStatus(){
-  $('status').textContent = store.kind === 'db' ? 'Saved letters are kept in your Claude account' : store.kind === 'sb' ? 'Saved letters are kept in the database' : 'Saved letters are kept in this browser only';
+  $('status').textContent = store.kind === 'db' ? 'Saved letters are kept in your Claude account' : store.kind === 'sb' ? 'Saved letters are kept in the database' : (sbWarn || 'Saved letters are kept in this browser only');
 }
 async function putRec(r){
   const i = records.findIndex(x => x.id === r.id);
   if (i >= 0) records[i] = r; else records.push(r);
   sortRecs(); lsWrite(); renderList();
   if (store.kind === 'db') await store.db.doc('cdst/' + r.id).set(r);
-  else if (store.kind === 'sb') { try { await sbPut(r); } catch (e) { say('Saved in this browser, but the database save failed.', false); } }
+  else if (store.kind === 'sb' || sbWarn) {
+    try { await sbPut(r); if (store.kind !== 'sb') { store = { kind: 'sb', db: null }; sbWarn = ''; setStatus(); } }
+    catch (e) { sbWarn = 'Letters are NOT reaching the database (' + sbErrText(e) + '). Saved in this browser only.'; store = { kind: 'local', db: null }; setStatus(); throw new Error(sbWarn); }
+  }
 }
 async function delRec(id){
   records = records.filter(x => x.id !== id); lsWrite(); renderList();
@@ -924,7 +927,7 @@ async function saveCurrent(asNew){
   r.total = CDST.fmt(CDST.total(r));
   learnCompany(r.company);
   try { await putRec(r); curId = r.id; syncButtons(); say('Saved.', true); }
-  catch (e) { say('Saved on this device, but the account save failed.', false); }
+  catch (e) { say((e && e.message) || 'Saved on this device, but the database save failed.', false); }
 }
 $('save').addEventListener('click', () => saveCurrent(false));
 $('savenew').addEventListener('click', () => saveCurrent(true));
@@ -1099,11 +1102,13 @@ async function sbReq(path, opt){
   const r = await fetch(c.url.replace(/\/+$/, '') + '/rest/v1/' + path, Object.assign({
     headers: { apikey: c.key, Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }
   }, opt));
-  if (!r.ok) throw { code: 'http_' + r.status };
   const t = await r.text();
+  if (!r.ok) { let m = ''; try { m = (JSON.parse(t).message || '') + ''; } catch (e) { m = t.slice(0, 120); } throw { code: 'http_' + r.status, msg: m }; }
   return t ? JSON.parse(t) : null;
 }
 function sbPut(r){ return sbReq('cdst_letters', { method: 'POST', body: JSON.stringify({ id: r.id, job: r.job || '', data: r, updated_at: r.updatedAt || Date.now() }) }); }
+let sbWarn = '';
+const sbErrText = e => (e && (e.code ? e.code + (e.msg ? ': ' + e.msg : '') : e.message)) || 'error';
 async function sbInit(){
   try {
     const rows = await sbReq('cdst_letters?select=data&order=updated_at.desc&limit=1000');
@@ -1111,15 +1116,14 @@ async function sbInit(){
     const ids = new Set(remote.map(x => x.id));
     lsRead().filter(x => !ids.has(x.id)).forEach(x => { remote.push(x); sbPut(x).catch(() => {}); });
     records = remote; sortRecs(); lsWrite(); renderList();
-    store = { kind: 'sb', db: null }; setStatus();
-  } catch (e) { /* table missing or no access: stay on this browser's storage */ }
+    store = { kind: 'sb', db: null }; sbWarn = ''; setStatus();
+  } catch (e) { sbWarn = 'Letters are NOT reaching the database (' + sbErrText(e) + '). Saved in this browser only.'; setStatus(); }
   try {
     const cos = await sbReq('cdst_companies?select=key,block');
     const have = new Set();
     (cos || []).forEach(v => { if (v.key && v.block) { companies[v.key] = v.block; have.add(v.key); } });
     Object.keys(companies).filter(k => !have.has(k)).forEach(k => sbReq('cdst_companies', { method: 'POST', body: JSON.stringify({ key: k, block: companies[k] }) }).catch(() => {}));
     coSave();
-    if (store.kind !== 'sb') { store = { kind: 'sb', db: null }; setStatus(); }
   } catch (e) {}
   openJobFromUrl();
 }
