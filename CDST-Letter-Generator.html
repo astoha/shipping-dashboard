@@ -77,6 +77,10 @@ table.t input{text-align:right}
       <input id="date" type="date">
       <label for="company">Company name and address (one line per row) <span style="opacity:.7">— the address is remembered for next time</span></label>
       <textarea id="company" rows="3" placeholder="Radiant Pharmaceuticals Ltd."></textarea>
+      <div id="padmabox" class="hide">
+        <label for="eta">ETA date <span style="opacity:.7">— Padma companies only: Attn, Goods and ETA are printed to the right of the address</span></label>
+        <input id="eta" type="date">
+      </div>
       <label for="item">Goods (e.g. AHU AND HVAC)</label>
       <input id="item" autocomplete="off">
       <div class="row">
@@ -565,6 +569,12 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     return out;
   }
 
+  /* goods name only: drop container / packing details that follow the name */
+  function goodsName(s) {
+    s = String(s || '').replace(/\s+/g, ' ').trim();
+    const m = /\s*[\(\[;,]|\s+(?:IN|PACKED|PACKING|PACKAGE|PACKAGES|PKG|PKGS|CONTAINER|CONTAINERS|CNTR|CTNR|BAG|BAGS|CARTON|CARTONS|DRUM|DRUMS|PALLET|PALLETS|ROLL|ROLLS|BALE|BALES)\b|\s+\d+\s*[xX\u00D7]\s*\d+|\s+\d+\s*(?:FCL|LCL)\b|\s+[-\u2013]\s+/i.exec(s);
+    return (m && m.index > 0 ? s.slice(0, m.index) : s).trim();
+  }
   function drawLetter(d, rec) {
     const wid = (wd) => wd.gap ? wd.gap : wd.runs.reduce((a, r) => a + d.w(r.t, r.b, FS), 0);
     const sp = d.w(' ', false, FS);
@@ -618,7 +628,32 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     const addr = String(rec.company || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     let top = 156.3;
     addr.forEach((l, i) => d.t(l, LEFT, top + i * LH + K, false, FS));
-    top += Math.max(addr.length, 1) * LH - LH; // top of last address line
+    /* Padma companies: Attn / Goods / ETA to the right of the address */
+    let rightN = 0;
+    if (/padma/i.test(addr[0] || '')) {
+      const LX = 310, CX = 350, VX = 358, VW = RIGHT - VX;
+      const wrap = (txt) => {
+        const out = []; let cur = '';
+        String(txt || '').split(/\s+/).filter(Boolean).forEach(w => {
+          const t = cur ? cur + ' ' + w : w;
+          if (cur && d.w(t, true, FS) > VW) { out.push(cur); cur = w; } else cur = t;
+        });
+        if (cur) out.push(cur);
+        return out.length ? out : [''];
+      };
+      let row = 0;
+      const put = (label, lines) => {
+        d.t(label, LX, top + row * LH + K, false, FS);
+        d.t(':', CX, top + row * LH + K, false, FS);
+        lines.forEach((l, i) => d.t(l, VX, top + (row + i) * LH + K, true, FS));
+        row += lines.length;
+      };
+      put('Attn', ['Mr. Ahsanul Kabir']);
+      put('Goods', wrap(goodsName(rec.item)));
+      put('ETA', [rec.eta || '']);
+      rightN = row;
+    }
+    top += Math.max(addr.length, rightN, 1) * LH - LH; // top of last address line
     top += 19.5;
     d.t('Dear Sir,', LEFT, top + K, false, FS);
     top += 12.2;
@@ -727,19 +762,19 @@ function todayISO(){ const n = new Date(); return n.getFullYear() + '-' + String
 function readForm(){
   return {
     job: $('job').value.trim(), date: $('date').value, company: $('company').value,
-    item: $('item').value.trim(), lc: $('lc').value.trim(), bl: $('bl').value.trim(), boe: $('boe').value.trim(), boeDate: $('boedate').value.trim(), av: $('av').value.trim(),
+    item: $('item').value.trim(), eta: $('eta').value, lc: $('lc').value.trim(), bl: $('bl').value.trim(), boe: $('boe').value.trim(), boeDate: $('boedate').value.trim(), av: $('av').value.trim(),
     rows: LABELS.map((_, i) => ({ pct: $('pct' + i).value.trim(), amt: $('amt' + i).value.trim() }))
   };
 }
 function fillForm(r){
   dbDuty = null; $('jobmsg').textContent = '';
   $('job').value = r.job || r.ref || ''; $('date').value = r.date || todayISO();
-  $('company').value = r.company || ''; $('item').value = r.item || ''; $('lc').value = r.lc || ''; $('bl').value = r.bl || ''; $('boe').value = r.boe || ''; $('boedate').value = r.boeDate || ''; $('av').value = r.av || '';
+  $('company').value = r.company || ''; $('item').value = r.item || ''; $('eta').value = r.eta || ''; $('lc').value = r.lc || ''; $('bl').value = r.bl || ''; $('boe').value = r.boe || ''; $('boedate').value = r.boeDate || ''; $('av').value = r.av || '';
   LABELS.forEach((_, i) => { const x = (r.rows && r.rows[i]) || {}; $('pct' + i).value = x.pct || ''; $('amt' + i).value = x.amt || ''; });
   refresh();
 }
 function blankRec(){
-  return { job: '', ref: '', date: todayISO(), company: 'Radiant Pharmaceuticals Ltd.\nB-34 (1st Floor), B-174, B-175,\nB-176 BSCIC Industrial Estate.', item: '', lc: '', bl: '', av: '',
+  return { job: '', ref: '', date: todayISO(), company: 'Radiant Pharmaceuticals Ltd.\nB-34 (1st Floor), B-174, B-175,\nB-176 BSCIC Industrial Estate.', item: '', eta: '', lc: '', bl: '', av: '',
     rows: LABELS.map((_, i) => ({ pct: CDST.DEFAULT_PCT[i], amt: '' })) };
 }
 
@@ -772,6 +807,7 @@ function pdfBackend(doc){
 let raf = 0;
 function refresh(){
   const r = readForm();
+  $('padmabox').classList.toggle('hide', !/padma/i.test((r.company.split(/\r?\n/).find(x => x.trim()) || '')));
   const tp = CDST.total(r);
   $('totalv').textContent = CDST.fmt(tp);
   $('wordsv').textContent = tp ? CDST.words(tp) : '';
